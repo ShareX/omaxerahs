@@ -39,6 +39,7 @@ Item {
   property string lastFilename: ""
   property string lastAt: ""
   property var lastErrorCode: null
+  readonly property string lastErrorMessage: (!lastOk && lastErrorCode) ? Model.errorMessage(lastErrorCode) : ""
   readonly property bool canRetry: !lastOk && lastLocalPath !== ""
 
   property string probeKind: ""
@@ -66,6 +67,11 @@ Item {
   readonly property int supervisorOverflowExit: 125
   readonly property string boundedRunner: {
     var raw = String(Qt.resolvedUrl("run-bounded"))
+    if (raw.indexOf("file://") === 0) return decodeURIComponent(raw.substring(7))
+    return raw
+  }
+  readonly property string captureHelper: {
+    var raw = String(Qt.resolvedUrl("capture-screenshot"))
     if (raw.indexOf("file://") === 0) return decodeURIComponent(raw.substring(7))
     return raw
   }
@@ -135,7 +141,7 @@ Item {
     root.state = "capturing"
     root.captureTimedOut = false
     captureTimeout.restart()
-    captureProc.command = root.boundedCommand(root.captureTimeoutSec, ["omarchy", "capture", "screenshot", value, "save"])
+    captureProc.command = root.boundedCommand(root.captureTimeoutSec, [root.captureHelper, value])
     captureProc.running = true
     return Model.acceptedJson("capturing")
   }
@@ -175,10 +181,14 @@ Item {
     countdownTimer.stop()
     root.pendingDelayedMode = ""
     root.countdownRemaining = 0
-    if (root.lastErrorCode && !root.lastOk) root.state = "failed"
+    if (root.canRetry) root.state = "failed"
     else if (root.readiness !== "ready") root.state = "not_ready"
     else root.state = "idle"
     return Model.acceptedJson(root.state)
+  }
+
+  function cancel() {
+    return root.cancelCapture()
   }
 
   function onCountdownTick() {
@@ -197,7 +207,7 @@ Item {
       var parsed = Model.parseOneJsonObject(result)
       if (!parsed.ok) {
         root.countdownRemaining = 0
-        if (root.lastErrorCode && !root.lastOk) root.state = "failed"
+        if (root.canRetry) root.state = "failed"
         else if (root.readiness !== "ready") root.state = "not_ready"
         else root.state = "idle"
       }
@@ -264,7 +274,7 @@ Item {
       root.pumpWorker()
       return
     }
-    if (root.lastErrorCode) root.state = "failed"
+    if (root.canRetry) root.state = "failed"
     else if (root.readiness !== "ready") root.state = "not_ready"
     else root.state = "idle"
   }
@@ -331,7 +341,7 @@ Item {
       at: new Date().toISOString(),
       errorCode: code || "provider"
     })
-    root.sendNotification("critical", "󰹑", "Screenshot capture failed", message || "grim did not write a screenshot.", "", "")
+    root.sendNotification("critical", "󰹑", "Screenshot capture failed", message || "Screenshot capture did not produce an image.", "", "")
     if (uploadProc.running || root.inFlightPath !== "") root.state = "uploading"
     else root.state = "failed"
     root.startReadiness()
@@ -363,7 +373,7 @@ Item {
       return
     }
     if (code !== 0) {
-      root.failCapture("provider", "grim failed to capture a screenshot.")
+      root.failCapture("provider", "Screenshot capture failed.")
       return
     }
 
@@ -480,7 +490,7 @@ Item {
     if (retryTimer.running) return
     if (root.queueLength === 0) {
       if (root.state === "queued" || root.state === "uploading" || root.state === "succeeded") {
-        if (root.lastErrorCode && !root.lastOk) root.state = "failed"
+        if (root.canRetry) root.state = "failed"
         else if (root.readiness !== "ready") root.state = "not_ready"
         else root.state = "idle"
       }

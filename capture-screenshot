@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Capture an Omarchy screenshot to disk and print its absolute PNG path.
+
+Prints the saved PNG path on stdout and exits 0 on success.
+Prints nothing on stdout and exits 0 when the user cancels the selection.
+Writes diagnostics to stderr and exits non-zero on failure.
+
+Capture backend order:
+1. Host-mode OmaSnap (probed via --host-capabilities, hostMode >= 1),
+   searching XERAHS_OMASNAP_PATH, <omaxerahs-dir>/omasnap/omasnap,
+   /usr/lib/xerahs/omasnap/omasnap, then omasnap on PATH.
+2. Fallback to omarchy-capture-region + grim when no host-mode OmaSnap
+   binary is available (stock Omarchy 3.x or XerahS without bundled OmaSnap).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from typing import Sequence
+
+VALID_MODES = ("smart", "region", "windows", "fullscreen")
+OMASNAP_MODE_ARGS = {
+    "smart": ["smart"],
+    "region": ["--capture-region"],
+    "windows": ["--capture-window"],
+    "fullscreen": ["--capture-fullscreen"],
+}
+HOST_EXIT_CANCELLED = 3
+PROBE_TIMEOUT_SEC = 3.0
+MAX_PROBE_BYTES = 65536
+PACKAGED_OMASNAP = "/usr/lib/xerahs/omasnap/omasnap"
+
+_active_child: subprocess.Popen[bytes] | None = None
+_freeze_pid: int | None = None
+
+
+def _terminate_proc(proc: subprocess.Popen[bytes] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=1.0)
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+
+
+def _kill_freeze() -> None:
+    global _freeze_pid
+    pid = _freeze_pid
+    _freeze_pid = None
+    if pid is None or pid <= 1:
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        pass
+
+
+def _on_signal(signum: int, _frame: object) -> None:
+    _terminate_proc(_active_child)
+    _kill_freeze()
+    sys.exit(128 + signum)
+
+
+def _is_executable_file(path: str) -> bool:
+    return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _read_xdg_pictures_dir(home: str) -> str:
+    xdg_pictures = os.environ.get("XDG_PICTURES_DIR", "").strip()
+    if xdg_pictures.startswith("/"):
+        return xdg_pictures
+
+    xdg_config = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    config_home = xdg_config if xdg_config.startswith("/") else os.path.join(home, ".config")
+    user_dirs = os.path.join(config_home, "user-dirs.dirs")
+    try:
+        with open(user_dirs, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                match = re.match(r'^XDG_PICTURES_DIR=(?:"([^"\n]*)"|\'([^\'\n]*)\'|([^\s#]+))$', stripped)
+                if not match:
+                    continue
+                raw = next(group for group in match.groups() if group is not None)
+                if raw.startswith("$HOME/"):
+                    candidate = os.path.join(home, raw[6:])
+                elif raw == "$HOME":
+                    candidate = home
+                else:
+                    candidate = raw
+                if candidate.startswith("/"):
+                    return os.path.normpath(candidate)
+    except OSError:
+        pass
+
+    return os.path.join(home, "Pictures")
+
+
+def resolve_screenshot_dir() -> str:
+    for var in ("OMASNAP_SCREENSHOT_DIR", "OMARCHY_SCREENSHOT_DIR"):
+        value = os.environ.get(var, "").strip()
+        if value.startswith("/"):
+            return os.path.normpath(value)
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    return os.path.join(_read_xdg_pictures_dir(home), "Screenshots")
+
+
+def next_screenshot_path(output_dir: str) -> str:
+    stamp = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())
+    base = f"screenshot-{stamp}"
+    candidate = os.path.join(output_dir, f"{base}.png")
+    if not os.path.exists(candidate):
+        return candidate
+    for index in range(1, 1000):
+        candidate = os.path.join(output_dir, f"{base}-{index}.png")
+        if not os.path.exists(candidate):
+            return candidate
+    return os.path.join(output_dir, f"{base}-{os.getpid()}.png")
+
+
+def omasnap_candidates() -> list[str]:
+    seen: set[str] = set()
+    candidates: list[str] = []
+
+    def add(path: str | None) -> None:
+        if not path:
+            return
+        norm = os.path.normpath(path)
+        if norm in seen:
+            return
+        seen.add(norm)
+        candidates.append(norm)
+
+    add(os.environ.get("XERAHS_OMASNAP_PATH", "").strip() or None)
+
+    omaxerahs_bin = shutil.which("omaxerahs")
+    if omaxerahs_bin:
+        real_dir = os.path.dirname(os.path.realpath(omaxerahs_bin))
+        add(os.path.join(real_dir, "omasnap", "omasnap"))
+
+    add(PACKAGED_OMASNAP)
+    add(shutil.which("omasnap"))
+    return [path for path in candidates if _is_executable_file(path)]
+
+
+def probe_host_omasnap(binary: str) -> bool:
+    try:
+        completed = subprocess.run(
+            [binary, "--host-capabilities"],
+            capture_output=True,
+            timeout=PROBE_TIMEOUT_SEC,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+    if completed.returncode != 0:
+        return False
+    raw = completed.stdout[:MAX_PROBE_BYTES].decode("utf-8", errors="replace").strip()
+    if not raw:
+        return False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    host_mode = data.get("hostMode")
+    return data.get("ok") is True and isinstance(host_mode, int) and not isinstance(host_mode, bool) and host_mode >= 1
+
+
+def find_host_omasnap() -> str | None:
+    if os.environ.get("OMAXERAHS_FORCE_GRIM") == "1":
+        return None
+    for candidate in omasnap_candidates():
+        if probe_host_omasnap(candidate):
+            return candidate
+    return None
+
+
+def _run_cancellable(argv: Sequence[str]) -> tuple[int, bytes, bytes]:
+    global _active_child
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    _active_child = proc
+    try:
+        stdout, stderr = proc.communicate()
+        return proc.returncode, stdout, stderr
+    finally:
+        _active_child = None
+
+
+def capture_with_omasnap(binary: str, mode: str, filepath: str) -> int:
+    argv = [
+        binary,
+        "--host",
+        "omaxerahs",
+        "--output",
+        filepath,
+        "--result-json",
+        "-",
+        *OMASNAP_MODE_ARGS[mode],
+    ]
+    code, stdout, stderr = _run_cancellable(argv)
+
+    status = ""
+    error_detail = ""
+    raw_json = stdout[:MAX_PROBE_BYTES].decode("utf-8", errors="replace").strip()
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, dict):
+                status = str(parsed.get("status") or "")
+                error_detail = str(parsed.get("error") or "")
+        except ValueError:
+            pass
+
+    if code == HOST_EXIT_CANCELLED or status == "cancelled":
+        if os.path.exists(filepath) and os.path.getsize(filepath) == 0:
+            try:
+                os.unlink(filepath)
+            except OSError:
+                pass
+        return 0
+
+    if code == 0 and os.path.isfile(filepath) and os.path.getsize(filepath) > 0:
+        sys.stdout.write(filepath + "\n")
+        sys.stdout.flush()
+        return 0
+
+    if code == 0 and not os.path.exists(filepath):
+        # Overlay dismissed without writing an image (e.g. single-instance toggle).
+        return 0
+
+    detail = error_detail or stderr[:1024].decode("utf-8", errors="replace").strip() or f"omasnap exited with code {code}"
+    sys.stderr.write(f"capture-screenshot: {detail}\n")
+    return 1
+
+
+def _hyprctl_get_no_hw_cursors() -> int | None:
+    if not shutil.which("hyprctl"):
+        return None
+    try:
+        completed = subprocess.run(
+            ["hyprctl", "getoption", "cursor:no_hardware_cursors", "-j"],
+            capture_output=True,
+            timeout=2.0,
+            check=False,
+        )
+        if completed.returncode != 0:
+            return None
+        parsed = json.loads(completed.stdout.decode("utf-8", errors="replace"))
+        if isinstance(parsed, dict) and isinstance(parsed.get("int"), int):
+            return int(parsed["int"])
+    except Exception:
+        return None
+    return None
+
+
+def _hyprctl_set_no_hw_cursors(value: int) -> None:
+    if not shutil.which("hyprctl"):
+        return
+    try:
+        subprocess.run(
+            ["hyprctl", "keyword", "cursor:no_hardware_cursors", str(value)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def capture_with_grim(mode: str, filepath: str) -> int:
+    global _freeze_pid
+    region_cmd = shutil.which("omarchy-capture-region")
+    grim_cmd = shutil.which("grim")
+    if not region_cmd or not grim_cmd:
+        sys.stderr.write("capture-screenshot: neither host-mode omasnap nor omarchy-capture-region/grim is available\n")
+        return 1
+
+    prev_hw_cursors = _hyprctl_get_no_hw_cursors()
+    try:
+        if prev_hw_cursors is not None and prev_hw_cursors != 0:
+            _hyprctl_set_no_hw_cursors(0)
+
+        code, stdout, stderr = _run_cancellable([region_cmd, mode, "--keep-freeze"])
+        lines = stdout.decode("utf-8", errors="replace").splitlines()
+        freeze_line = lines[0].strip() if len(lines) >= 1 else ""
+        selection = lines[1].strip() if len(lines) >= 2 else ""
+
+        if freeze_line.isdigit():
+            _freeze_pid = int(freeze_line)
+
+        if not selection:
+            # omarchy-capture-region exits 1 with no selection on Esc/cancel.
+            return 0
+
+        if code != 0:
+            detail = stderr[:1024].decode("utf-8", errors="replace").strip() or f"omarchy-capture-region exited with code {code}"
+            sys.stderr.write(f"capture-screenshot: {detail}\n")
+            return 1
+
+        grim_code, _grim_out, grim_err = _run_cancellable([grim_cmd, "-g", selection, filepath])
+        if grim_code == 0 and os.path.isfile(filepath) and os.path.getsize(filepath) > 0:
+            sys.stdout.write(filepath + "\n")
+            sys.stdout.flush()
+            return 0
+
+        detail = grim_err[:1024].decode("utf-8", errors="replace").strip() or f"grim exited with code {grim_code}"
+        sys.stderr.write(f"capture-screenshot: {detail}\n")
+        return 1
+    finally:
+        _kill_freeze()
+        if prev_hw_cursors is not None and prev_hw_cursors != 0:
+            _hyprctl_set_no_hw_cursors(prev_hw_cursors)
+
+
+def main(argv: Sequence[str]) -> int:
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGHUP, _on_signal)
+
+    if len(argv) != 1 or argv[0] not in VALID_MODES:
+        sys.stderr.write("capture-screenshot: usage: capture-screenshot <smart|region|windows|fullscreen>\n")
+        return 2
+
+    mode = argv[0]
+    output_dir = resolve_screenshot_dir()
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+    except OSError as exc:
+        sys.stderr.write(f"capture-screenshot: could not create {output_dir}: {exc}\n")
+        return 1
+
+    filepath = next_screenshot_path(output_dir)
+
+    omasnap_bin = find_host_omasnap()
+    if omasnap_bin:
+        return capture_with_omasnap(omasnap_bin, mode, filepath)
+
+    return capture_with_grim(mode, filepath)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

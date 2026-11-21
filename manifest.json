@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.sharex.omaxerahs",
   "name": "OmaXerahs",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "author": "ShareX Team",
   "license": "MIT",
   "description": "Upload Omarchy screenshots through your configured XerahS image or file destination.",

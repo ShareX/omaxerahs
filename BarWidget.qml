@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -131,11 +132,12 @@ BarWidget {
     active: root.serviceState === "uploading" || root.serviceState === "queued" || root.serviceState === "capturing" || root.serviceState === "countdown"
     tooltipText: "Left-click captures and uploads · Right-click opens the panel · Right-click → Capture (Ns) for a timed capture"
     foreground: {
-      if (!root.bar) return Color.foreground
-      if (root.serviceState === "uploading" || root.serviceState === "queued") return Color.accent
-      if (root.serviceState === "countdown") return Color.accent
-      if (root.serviceState === "not_ready" || root.serviceState === "failed") return Qt.darker(root.bar.barForeground, 1.5)
-      return root.bar.barForeground
+      if (!root.bar) return Commons.Color.foreground
+      var barFg = root.bar.barForeground !== undefined ? root.bar.barForeground : Commons.Color.foreground
+      if (root.serviceState === "uploading" || root.serviceState === "queued") return Commons.Color.accent
+      if (root.serviceState === "countdown") return Commons.Color.accent
+      if (root.serviceState === "not_ready" || root.serviceState === "failed") return Qt.darker(barFg, 1.5)
+      return barFg
     }
 
     onPressed: function(b) {

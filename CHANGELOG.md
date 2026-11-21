@@ -18,6 +18,36 @@ their version number so the Omarchy shell can detect a mismatch via
 
 ---
 
+## v0.1.5 — 2026-11-22 (Omarchy 4.0 / OmaSnap capture fix)
+
+Fixes capture failures and silent no-upload captures after Omarchy 4.0 switched
+`omarchy-capture-screenshot` from `grim` (which printed the saved PNG path on
+stdout) to `omasnap --notify --save` (which does not print the path on stdout
+and fails when an older `omasnap` without `--notify` is earlier on `PATH`).
+
+- **Dedicated `capture-screenshot` helper** (invoked through `run-bounded` with
+  argument arrays, no shell): probes for a host-mode `omasnap` binary
+  (`--host-capabilities`, `hostMode >= 1`) bundled with XerahS and captures
+  directly to a timestamped PNG in the screenshots folder (`--host omaxerahs
+  --output <path> --result-json -`), with clean fallback to
+  `omarchy-capture-region` + `grim` when no host-mode `omasnap` is installed.
+- **Suffixed screenshot basenames (`Model.js`)**: accepts both classic
+  `screenshot-YYYY-MM-DD_HH-MM-SS.png` and suffixed
+  `screenshot-YYYY-MM-DD_HH-MM-SS-<slug>.png` filenames while keeping strict
+  path validation.
+- **Panel & Service fixes**:
+  - Wired panel countdown cancel buttons to `cancelCapture()` (and added a
+    `cancel()` alias on `Service.qml`) so canceling a delayed capture from the
+    panel no longer throws a missing-method error.
+  - Added `Model.errorMessage(code)` and surfaced the failure reason in
+    `Panel.qml` when the service is in the `failed` state.
+  - Stopped cancelled captures and countdowns from resurrecting a stale
+    non-retryable `failed` state from `last.json`.
+  - Guarded `bar.barForeground`, `bar.foreground`, and `Connections.target` to
+    clear QML warnings reported by `omarchy agent look plugin`.
+- **Tests**: added `tests/capture-screenshot-test.sh` and expanded
+  `tests/model-test.js`.
+
 ## v0.1.4 — 2026-10-05 (Capture delay)
 
 Also: the not-ready hint and the manifest description now say "image or

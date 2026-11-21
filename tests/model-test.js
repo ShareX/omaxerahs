@@ -37,7 +37,13 @@ check("slurp is not a capture mode", !model.isCaptureMode("slurp"))
 check("empty mode is invalid", !model.isCaptureMode(""))
 
 const good = "/home/user/Pictures/screenshot-2026-09-02_14-22-05.png"
+const goodApp = "/home/user/Pictures/Screenshots/screenshot-2026-11-22_07-14-10-rustdesk.png"
+const goodCollision = "/home/user/Pictures/Screenshots/screenshot-2026-11-22_07-14-10-1.png"
 check("absolute Omarchy PNG is accepted", model.validateScreenshotPath(good).ok === true)
+check("suffixed app-slug PNG is accepted", model.validateScreenshotPath(goodApp).ok === true)
+check("collision-suffixed PNG is accepted", model.validateScreenshotPath(goodCollision).ok === true)
+check("dotted suffix is rejected", model.validateScreenshotPath("/home/user/Pictures/screenshot-2026-11-22_07-14-10-..png").ok === false)
+check("space in suffix is rejected", model.validateScreenshotPath("/home/user/Pictures/screenshot-2026-11-22_07-14-10-my app.png").ok === false)
 check("relative path is rejected", model.validateScreenshotPath("screenshot-2026-09-02_14-22-05.png").ok === false)
 check("empty path is rejected", model.validateScreenshotPath("").ok === false)
 check("non-png is rejected", model.validateScreenshotPath("/home/user/Pictures/screenshot-2026-09-02_14-22-05.jpg").ok === false)
@@ -199,5 +205,10 @@ check("invalid_mode error JSON", invalidMode.ok === false && invalidMode.error.c
 
 const accepted = JSON.parse(model.acceptedJson("capturing"))
 check("capture accept JSON returns immediately-shaped payload", accepted.ok === true && accepted.accepted === true && accepted.state === "capturing")
+
+check("errorMessage returns empty for empty code", model.errorMessage("") === "")
+check("errorMessage maps provider code", model.errorMessage("provider").length > 0)
+check("errorMessage maps timeout code", model.errorMessage("timeout").indexOf("Timed out") !== -1)
+check("errorMessage handles unknown code", model.errorMessage("custom_err").indexOf("custom_err") !== -1)
 
 pass("all model tests")

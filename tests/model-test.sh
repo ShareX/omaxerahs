@@ -13,6 +13,7 @@ fi
 
 node "$ROOT/tests/model-test.js"
 bash "$ROOT/tests/run-bounded-test.sh"
+bash "$ROOT/tests/capture-screenshot-test.sh"
 
 # Extra fail-closed check with a second parser so extra tokens cannot sneak through.
 node - <<'JS'

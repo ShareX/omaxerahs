@@ -10,7 +10,7 @@ var NO_AUTO_RETRY_CODES = ["auth", "not_ready", "secret_store"]
 var CAPTURE_DELAY_MIN = 0
 var CAPTURE_DELAY_MAX = 60
 var CAPTURE_DELAY_DEFAULT = 3
-var SCREENSHOT_BASENAME = /^screenshot-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}\.png$/
+var SCREENSHOT_BASENAME = /^screenshot-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}(?:-[A-Za-z0-9_-]+)?\.png$/
 
 function isCaptureMode(mode) {
   var value = String(mode === undefined || mode === null ? "" : mode)
@@ -259,6 +259,35 @@ function readinessMessage(code) {
   }
 }
 
+function errorMessage(code) {
+  switch (String(code || "")) {
+    case "":
+      return ""
+    case "timeout":
+      return "Timed out waiting for capture or upload."
+    case "network":
+      return "Network error while uploading screenshot."
+    case "auth":
+      return "Destination authentication failed. Check credentials in XerahS."
+    case "not_ready":
+      return "No usable image or file destination is configured in XerahS."
+    case "secret_store":
+      return "XerahS could not access the secret store."
+    case "invalid_path":
+      return "Captured screenshot path could not be verified."
+    case "invalid_json":
+      return "Unexpected output from omaxerahs CLI."
+    case "queue_full":
+      return "Upload queue is full."
+    case "cancelled":
+      return "Operation was cancelled."
+    case "provider":
+      return "Capture or upload provider reported an error."
+    default:
+      return "Last operation failed (" + String(code) + ")."
+  }
+}
+
 function lastResult(fields) {
   var src = fields && typeof fields === "object" ? fields : {}
   return {
@@ -335,6 +364,7 @@ if (typeof module !== "undefined") {
     dequeue: dequeue,
     claimPath: claimPath,
     readinessMessage: readinessMessage,
+    errorMessage: errorMessage,
     lastResult: lastResult,
     persistableLast: persistableLast,
     statusPayload: statusPayload

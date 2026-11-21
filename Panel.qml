@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
@@ -13,12 +14,13 @@ Panel {
   property var uploadService: null
   readonly property var barIdentity: hostWidget || root
 
-  readonly property color contentForeground: bar ? bar.foreground : Color.foreground
-  readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property color contentForeground: (bar && bar.foreground !== undefined) ? bar.foreground : Commons.Color.foreground
+  readonly property string contentFontFamily: (bar && bar.fontFamily !== undefined) ? bar.fontFamily : Style.font.family
   readonly property color dim: Qt.darker(contentForeground, 1.45)
 
   readonly property string serviceState: uploadService ? String(uploadService.state || "not_ready") : "not_ready"
   readonly property string readinessMessage: uploadService ? String(uploadService.readinessMessage || "") : "OmaXerahs service is not loaded."
+  readonly property string lastErrorMessage: uploadService ? String(uploadService.lastErrorMessage || "") : ""
   readonly property bool canRetry: uploadService ? uploadService.canRetry === true : false
   readonly property string lastHost: uploadService ? String(uploadService.lastHost || "") : ""
   readonly property string lastFilename: uploadService ? String(uploadService.lastFilename || "") : ""
@@ -96,7 +98,7 @@ Panel {
   // overlay drop focus. With delaySeconds <= 0 it degenerates to startCapture.
   function startDelayedCapture() {
     if (root.countingDown) {
-      if (root.uploadService) root.uploadService.cancel()
+      if (root.uploadService) root.uploadService.cancelCapture()
       return
     }
     if (root.delaySeconds <= 0) {
@@ -129,7 +131,7 @@ Panel {
   })
 
   Connections {
-    target: root.uploadService
+    target: root.uploadService || null
     function onStateChanged() {
       if (root.opened && root.uploadService && String(root.uploadService.state) === "capturing")
         root.close()
@@ -161,7 +163,7 @@ Panel {
         } else if (t === "r" || t === "R") {
           if (root.uploadService) root.uploadService.retry()
         } else if (t === "q" || t === "Q") {
-          if (root.countingDown && root.uploadService) root.uploadService.cancel()
+          if (root.countingDown && root.uploadService) root.uploadService.cancelCapture()
           else root.close()
         }
       }
@@ -211,6 +213,17 @@ Panel {
 
           Text {
             width: parent.width
+            visible: root.serviceState === "failed" && root.lastErrorMessage !== ""
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: root.lastErrorMessage
+            color: root.dim
+            font.family: root.contentFontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            width: parent.width
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             text: root.lastLine
@@ -244,7 +257,7 @@ Panel {
               fontFamily: root.contentFontFamily
               bordered: true
               onClicked: {
-                if (root.countingDown && root.uploadService) root.uploadService.cancel()
+                if (root.countingDown && root.uploadService) root.uploadService.cancelCapture()
                 else root.close()
               }
             }
@@ -295,7 +308,7 @@ Panel {
               text: root.countingDown
                 ? "Capturing in " + root.countdownRemaining + "s (press d or q to cancel)"
                 : (root.delaySeconds > 0
-                    ? "Capture (d) waits " + root.delaySeconds + "s before invoking grim."
+                    ? "Capture (d) waits " + root.delaySeconds + "s before capturing."
                     : "Capture (d) is off; the delay slider below is also off.")
               color: root.countingDown ? root.contentForeground : root.dim
               font.family: root.contentFontFamily

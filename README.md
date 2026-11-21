@@ -41,7 +41,7 @@ Nothing is uploaded on install. Automatic directory watching is not present in v
    omaxerahs doctor --json
    ```
 
-   `ok` must be true and `image.ready` must be true. A File-category destination is not enough.
+   `ok` must be true and `image.ready` must be true (an Image destination, or a File destination configured to route images, with `omaxerahs` 0.32.4 or newer).
 3. Add and enable this plugin. Nothing is uploaded until you click the bar button or invoke IPC.
 
 The plugin never runs `omaxerahs doctor --fix`.
@@ -108,7 +108,7 @@ The countdown lives entirely in OmaXerahs; Omarchy has no built-in timer setting
 
 ## Privacy
 
-This plugin observes **selected screenshot paths** that Omarchy just wrote, then launches `omarchy` (capture, save mode) and `omaxerahs` (upload). It does not read XerahS credentials, does not implement providers, and does not put tokens in QML.
+This plugin captures a screenshot only on explicit user action through its bounded `capture-screenshot` helper (using XerahS's host-mode `omasnap` when available, otherwise `omarchy-capture-region` + `grim`), then launches `omaxerahs` to upload that PNG. It does not read XerahS credentials, does not implement providers, and does not put tokens in QML.
 
 Plugins run **unsandboxed** inside `omarchy-shell` with your user account. Marketplace listing is a schema/listing check, **not** a security review. Only add repos you are willing to run.
 
