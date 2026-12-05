@@ -10,6 +10,9 @@ var NO_AUTO_RETRY_CODES = ["auth", "not_ready", "secret_store"]
 var CAPTURE_DELAY_MIN = 0
 var CAPTURE_DELAY_MAX = 60
 var CAPTURE_DELAY_DEFAULT = 3
+var RECENT_LIMIT = 3
+var RECENT_APPS = ["XerahS", "ShareX"]
+var IMAGE_EXTENSION = /\.(png|jpe?g|webp|gif|bmp)$/i
 var SCREENSHOT_BASENAME = /^screenshot-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}(?:-[A-Za-z0-9_-]+)?\.png$/
 
 function isCaptureMode(mode) {
@@ -124,7 +127,7 @@ function acceptUpload(exitCode, stdout) {
   return { ok: true, value: value }
 }
 
-function validateScreenshotPath(path) {
+function validateImagePath(path) {
   var value = String(path === undefined || path === null ? "" : path)
   if (value !== value.trim()) {
     return errorObject("invalid_path", "path has surrounding whitespace")
@@ -136,11 +139,81 @@ function validateScreenshotPath(path) {
   if (value.charAt(0) !== "/") {
     return errorObject("invalid_path", "path is not absolute")
   }
-  var name = basename(value)
-  if (!SCREENSHOT_BASENAME.test(name)) {
+  return { ok: true, path: value, filename: basename(value) }
+}
+
+function validateScreenshotPath(path) {
+  var check = validateImagePath(path)
+  if (!check.ok) return check
+  if (!SCREENSHOT_BASENAME.test(check.filename)) {
     return errorObject("invalid_path", "basename is not an Omarchy screenshot PNG")
   }
-  return { ok: true, path: value, filename: name }
+  return check
+}
+
+// Uploads accept the plugin's own captures, plus images the user picked from
+// the recent list (XerahS and ShareX use their own file names).
+function validateUploadPath(path, chosen) {
+  var check = validateImagePath(path)
+  if (!check.ok) return check
+  if (chosen && chosen.hasOwnProperty(check.path) && IMAGE_EXTENSION.test(check.filename)) return check
+  return validateScreenshotPath(path)
+}
+
+function parseRecent(stdout) {
+  var parsed = parseOneJsonObject(stdout)
+  if (!parsed.ok) return parsed
+  if (parsed.value.ok !== true || !Array.isArray(parsed.value.items)) {
+    return errorObject("invalid_json", "recent list had no items")
+  }
+  var items = []
+  for (var i = 0; i < parsed.value.items.length && items.length < RECENT_LIMIT; i++) {
+    var row = parsed.value.items[i]
+    if (!row || typeof row !== "object") continue
+    var check = validateImagePath(row.path)
+    if (!check.ok || !IMAGE_EXTENSION.test(check.filename)) continue
+    items.push({
+      path: check.path,
+      filename: check.filename,
+      time: Number(row.time) > 0 ? Number(row.time) : 0,
+      app: RECENT_APPS.indexOf(row.app) === -1 ? "" : row.app,
+      url: isHttpUrl(row.url) && !/\s/.test(row.url) ? row.url : ""
+    })
+  }
+  return { ok: true, items: items }
+}
+
+function recentDetail(item, timeText) {
+  var parts = []
+  if (timeText) parts.push(String(timeText))
+  if (item && item.app) parts.push(item.app)
+  parts.push(item && item.url ? "uploaded" : "not uploaded")
+  return parts.join(" · ")
+}
+
+function recentMenu(item) {
+  if (!item) return []
+  var rows = []
+  if (item.url) rows.push({ id: "copy-url", label: "Copy URL" })
+  rows.push({ id: "copy-path", label: "Copy file path" })
+  rows.push({ id: "copy-image", label: "Copy image" })
+  if (item.url) rows.push({ id: "open-url", label: "Open URL" })
+  rows.push({ id: "open-image", label: "Open image" })
+  rows.push({ id: "show-folder", label: "Show in folder" })
+  if (!item.url) rows.push({ id: "upload", label: "Upload with XerahS" })
+  return rows
+}
+
+function findRecent(items, path) {
+  var list = Array.isArray(items) ? items : []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].path === path) return list[i]
+  }
+  return null
+}
+
+function fileUrl(path) {
+  return "file://" + String(path || "").split("/").map(encodeURIComponent).join("/")
 }
 
 function capabilitiesCompatible(obj) {
@@ -202,8 +275,8 @@ function isClaimed(queue, inFlightPath, path) {
   return queueContains(queue, path)
 }
 
-function canEnqueue(queue, inFlightPath, path) {
-  var check = validateScreenshotPath(path)
+function canEnqueue(queue, inFlightPath, path, chosen) {
+  var check = validateUploadPath(path, chosen)
   if (!check.ok) return check
   if (isClaimed(queue, inFlightPath, check.path)) {
     return errorObject("duplicate", "path is already queued or in flight")
@@ -363,6 +436,13 @@ if (typeof module !== "undefined") {
     enqueue: enqueue,
     dequeue: dequeue,
     claimPath: claimPath,
+    RECENT_LIMIT: RECENT_LIMIT,
+    validateUploadPath: validateUploadPath,
+    parseRecent: parseRecent,
+    recentDetail: recentDetail,
+    recentMenu: recentMenu,
+    findRecent: findRecent,
+    fileUrl: fileUrl,
     readinessMessage: readinessMessage,
     errorMessage: errorMessage,
     lastResult: lastResult,

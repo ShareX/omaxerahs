@@ -2,6 +2,8 @@
 
 Omarchy plugin that captures a screenshot with Omarchy, then uploads that exact PNG through the native `omaxerahs` CLI to your configured XerahS destination: an **image** destination first, otherwise a **file** destination such as Amazon S3 (the same routing as XerahS; needs `omaxerahs` 0.32.4 or newer).
 
+The panel also lists your 3 newest screenshots from XerahS and ShareX (see [Recent screenshots](#recent-screenshots)).
+
 Version 1 is **explicit capture-and-upload only**. It does not watch directories, does not watch the clipboard, and does not enable automatic upload on install.
 
 Plugin id: `io.github.sharex.omaxerahs`  
@@ -54,6 +56,15 @@ v1 uploads only after:
 - `omarchy-shell omaxerahs capture <mode>`
 
 It does **not** watch the screenshot directory. Automatic directory observation is specified for a later version and stays off until that work ships. There is no `autoUploadEnabled` setting in v1.
+
+## Recent screenshots
+
+Right-click the bar icon. The panel lists the 3 newest images in your screenshot folders, newest first, whichever app took them. Each row shows the app (when a history records it), the time and whether it was uploaded.
+
+- Left-click: copy the URL, or the file path if it was not uploaded.
+- Right-click: Copy URL, Copy file path, Copy image, Open URL, Open image, Show in folder, Upload with XerahS (only when there is no URL).
+
+Folders searched: `Pictures/Screenshots`, the XerahS and ShareX default `Screenshots` folders, and a custom screenshot folder set in either app. History is read from XerahS (`~/.local/state/xerahs`) and ShareX (`Documents/ShareX`, a portable install next to `sharex` on `PATH`, or `~/.local/opt/sharex-rust`). A file is listed only when its contents match its extension. Videos are not listed.
 
 ## Keybinds
 
@@ -110,9 +121,11 @@ The countdown lives entirely in OmaXerahs; Omarchy has no built-in timer setting
 
 This plugin captures a screenshot only on explicit user action through its bounded `capture-screenshot` helper (using XerahS's host-mode `omasnap` when available, otherwise `omarchy-capture-region` + `grim`), then launches `omaxerahs` to upload that PNG. It does not read XerahS credentials, does not implement providers, and does not put tokens in QML.
 
+For the recent list, the `recent-screenshots` helper reads file names and times in the screenshot folders, only the custom screenshot folder setting from each app's `ApplicationConfig.json`, and the URLs of those 3 files from the XerahS and ShareX history databases (opened read-only). It reads this when the panel opens and after a capture or upload; it does not watch folders. A URL reaches the clipboard or browser only when you click.
+
 Plugins run **unsandboxed** inside `omarchy-shell` with your user account. Marketplace listing is a schema/listing check, **not** a security review. Only add repos you are willing to run.
 
-Local PNGs are never deleted, moved, or rewritten. Persistent UI shows host + filename, not the full URL. The URL is copied with `wl-copy` only after a successful `http://` or `https://` result, and only when `copyUrlToClipboard` is on.
+Local PNGs are never deleted, moved, or rewritten. The UI shows file names, not URLs. After an upload the URL is copied with `wl-copy` only on a successful `http://` or `https://` result, and only when `copyUrlToClipboard` is on.
 
 ## Test
 

@@ -212,3 +212,24 @@ check("errorMessage maps timeout code", model.errorMessage("timeout").indexOf("T
 check("errorMessage handles unknown code", model.errorMessage("custom_err").indexOf("custom_err") !== -1)
 
 pass("all model tests")
+
+// Recent screenshots list
+const shot = "/home/user/Pictures/Screenshots/2026-12/20261206T0241_NtyxrS3mxL.png"
+const chosen = model.claimPath({}, shot)
+check("XerahS file name is not an automatic upload", model.canEnqueue([], "", shot).ok === false)
+check("picked XerahS file can be uploaded", model.canEnqueue([], "", shot, chosen).ok === true)
+check("picking one file does not allow another", model.validateUploadPath("/etc/other.png", chosen).ok === false)
+check("object prototype names are not picked paths", model.validateUploadPath("/tmp/constructor", {}).ok === false)
+const recent = model.parseRecent(JSON.stringify({ ok: true, items: [
+  { path: shot, time: 5, app: "ShareX", url: "https://i.example.invalid/a.png" },
+  { path: "relative.png", time: 4, app: "", url: "" },
+  { path: "/tmp/b.png", time: 3, app: "Evil", url: "file:///etc/passwd" },
+  { path: "/tmp/c.png" }, { path: "/tmp/d.png" }
+] }))
+deepEqual("recent list drops bad rows and caps at three", recent.items.map(i => i.filename), ["20261206T0241_NtyxrS3mxL.png", "b.png", "c.png"])
+deepEqual("unknown app and non-http URL are cleared", [recent.items[1].app, recent.items[1].url], ["", ""])
+check("bad recent JSON fails closed", model.parseRecent("nope").ok === false)
+check("detail names the app", model.recentDetail(recent.items[0], "6 Dec 02:41") === "6 Dec 02:41 · ShareX · uploaded")
+deepEqual("uploaded menu", model.recentMenu(recent.items[0]).map(r => r.id), ["copy-url", "copy-path", "copy-image", "open-url", "open-image", "show-folder"])
+deepEqual("not uploaded menu", model.recentMenu(recent.items[1]).map(r => r.id), ["copy-path", "copy-image", "open-image", "show-folder", "upload"])
+check("file URL is encoded", model.fileUrl("/a b/#1?.png") === "file:///a%20b/%231%3F.png")

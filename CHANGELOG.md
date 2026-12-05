@@ -18,6 +18,23 @@ their version number so the Omarchy shell can detect a mismatch via
 
 ---
 
+## v0.2.0 — 2026-12-06 (recent screenshots from XerahS and ShareX)
+
+- The panel lists the 3 newest screenshots, newest first, merged across XerahS
+  and ShareX, with a thumbnail, time, app and upload state. Captures that were
+  never uploaded are listed too.
+- Left-click a row to copy its URL (or file path). Right-click for Copy URL,
+  Copy file path, Copy image, Open URL, Open image, Show in folder and Upload
+  with XerahS.
+- New `recent-screenshots` helper. It reads both history databases read-only.
+- The bar no longer shows the last upload's host name.
+- The panel opens directly under the bar icon instead of the middle of the bar.
+- Fix: two captures at once could pick the same file name and overwrite each
+  other. A capture is now written to a private temporary folder and then given a
+  name that never replaces an existing file (marketplace review of v0.1.5).
+
+---
+
 ## v0.1.5 — 2026-11-22 (Omarchy 4.0 / OmaSnap capture fix)
 
 Fixes capture failures and silent no-upload captures after Omarchy 4.0 switched

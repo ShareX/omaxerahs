@@ -115,4 +115,37 @@ userdir_out="$(HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" XDG_PICTUR
 [[ "$userdir_out" == "$FAKE_HOME/MyPics/Screenshots/"screenshot-*.png ]] || fail "expected user-dirs dir, got: $userdir_out"
 pass "user-dirs.dirs is parsed safely without shell execution"
 
+# 7. Concurrent captures in the same second never share or replace a file.
+FAKE_RACE="$TMP/bin-race"
+OUT_RACE="$TMP/shots-race"
+mkdir -p "$FAKE_RACE" "$OUT_RACE"
+cat > "$FAKE_RACE/omasnap" <<'SH'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--host-capabilities" ]]; then
+  printf '{"ok":true,"hostMode":1}\n'
+  exit 0
+fi
+out=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[[ "$(stat -c %a "$(dirname "$out")")" == 700 ]] || exit 9
+sleep 0.3
+printf '%s' "$$" > "$out"
+printf '{"status":"ok"}\n'
+SH
+chmod +x "$FAKE_RACE/omasnap"
+
+for run in 1 2 3 4; do
+  OMASNAP_SCREENSHOT_DIR="$OUT_RACE" XERAHS_OMASNAP_PATH="$FAKE_RACE/omasnap" "$CAPTURE" smart > "$TMP/race-$run" &
+done
+wait
+[[ "$(cat "$TMP"/race-[1-4] | sort -u | wc -l)" -eq 4 ]] || fail "concurrent captures did not get 4 distinct paths"
+[[ "$(for f in "$OUT_RACE"/screenshot-*.png; do cat "$f"; echo; done | sort -u | wc -l)" -eq 4 ]] || fail "a capture was overwritten"
+[[ -z "$(find "$OUT_RACE" -name '.omaxerahs-capture-*')" ]] || fail "staging folder left behind"
+pass "concurrent captures keep every file"
+
 echo "ok - capture-screenshot tests"

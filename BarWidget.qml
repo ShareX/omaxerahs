@@ -25,7 +25,6 @@ BarWidget {
   readonly property int countdownRemaining: uploadService ? Number(uploadService.countdownRemaining || 0) : 0
 
   readonly property string serviceState: uploadService ? String(uploadService.state || "not_ready") : "not_ready"
-  readonly property string lastHost: uploadService ? String(uploadService.lastHost || "") : ""
 
   readonly property string statusGlyph: {
     if (serviceState === "countdown") return "󰔝"
@@ -42,8 +41,7 @@ BarWidget {
     if (serviceState === "capturing") return "Capture"
     if (serviceState === "failed") return "Failed"
     if (serviceState === "not_ready") return "Not ready"
-    if (lastHost !== "") return lastHost
-    return "Ready"
+    return ""
   }
 
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
@@ -125,7 +123,7 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.vertical ? "" : (root.statusGlyph + " " + root.statusLabel)
+    text: root.vertical ? "" : (root.statusLabel ? root.statusGlyph + " " + root.statusLabel : root.statusGlyph)
     labelVisible: !root.vertical
     hasVisualContent: true
     dimmed: root.serviceState === "not_ready"

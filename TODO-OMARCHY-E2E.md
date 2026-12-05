@@ -96,3 +96,11 @@ o.bind("PRINT", "Screenshot", "omarchy-capture-screenshot")
 - [ ] Optional: delete `~/.local/state/omaxerahs/`
 
 When this list is green, marketplace listing can proceed (`Productivity`, public git root with manifest/README/LICENSE).
+
+## Recent screenshots (0.2.0)
+
+- [ ] Panel shows the 3 newest screenshots, newest first, XerahS and ShareX mixed
+- [ ] A capture that was not uploaded says "not uploaded" and offers Upload with XerahS
+- [ ] Left-click copies the URL, or the path when there is none
+- [ ] Right-click menu: every entry works; Esc closes the menu before the panel
+- [ ] Bar shows only the icon when idle

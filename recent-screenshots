@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""List the newest screenshots from XerahS and ShareX, and act on one of them.
+
+  recent-screenshots list              print {"ok":true,"items":[...]} newest first
+  recent-screenshots copy-image PATH   put the image on the clipboard (wl-copy)
+  recent-screenshots open PATH         open the image (xdg-open)
+  recent-screenshots show PATH         show the file in the file manager
+
+The list comes from the screenshot folders, so captures that were never
+uploaded are included. Upload URLs and the app name come from the XerahS and
+ShareX history databases, which are only ever opened read-only. File names and
+database values are untrusted data. The action commands accept only an image
+file inside a screenshot folder.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Iterator, Sequence
+
+LIMIT = 3
+MAX_DEPTH = 2
+MAX_ENTRIES = 100_000
+MAX_CONFIG_BYTES = 4 * 1024 * 1024
+MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+SIGNATURES = {
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".gif": (b"GIF87a", b"GIF89a"),
+    ".bmp": (b"BM",),
+}
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+SAFE_URL = re.compile(r"https?://[^\s\x00-\x1f\x7f]{1,2048}")
+
+
+def home_dir() -> str:
+    return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def xdg_base(variable: str, *fallback: str) -> str:
+    value = os.environ.get(variable, "").strip()
+    return value if value.startswith("/") else os.path.join(home_dir(), *fallback)
+
+
+def xdg_user_dir(variable: str, fallback: str) -> str:
+    value = os.environ.get(variable, "").strip()
+    if value.startswith("/"):
+        return value
+    home = home_dir()
+    user_dirs = os.path.join(xdg_base("XDG_CONFIG_HOME", ".config"), "user-dirs.dirs")
+    try:
+        with open(user_dirs, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                match = re.match(rf'^\s*{variable}="?([^"\n]*)"?\s*$', line)
+                if not match:
+                    continue
+                raw = match.group(1).replace("$HOME", home, 1)
+                if raw.startswith("/") and os.path.normpath(raw) != os.path.normpath(home):
+                    return os.path.normpath(raw)
+    except OSError:
+        pass
+    return os.path.join(home, fallback)
+
+
+def sharex_personal_folders() -> list[str]:
+    documents = os.path.join(xdg_user_dir("XDG_DOCUMENTS_DIR", "Documents"), "ShareX")
+    folders = [documents, os.path.join(home_dir(), ".local", "opt", "sharex-rust", "ShareX")]
+    try:
+        with open(os.path.join(documents, "PersonalPath.cfg"), "r", encoding="utf-8-sig") as handle:
+            custom = handle.read(4096).strip()
+        if custom.startswith("/"):
+            folders.insert(0, custom)
+    except (OSError, UnicodeError):
+        pass
+    binary = shutil.which("sharex")
+    if binary:
+        app_dir = os.path.dirname(os.path.realpath(binary))
+        if os.path.isfile(os.path.join(app_dir, "Portable")):
+            folders.append(os.path.join(app_dir, "ShareX"))
+    return list(dict.fromkeys(folders))
+
+
+def history_databases() -> list[tuple[str, str]]:
+    documents = xdg_user_dir("XDG_DOCUMENTS_DIR", "Documents")
+    candidates = [
+        ("XerahS", os.path.join(xdg_base("XDG_STATE_HOME", ".local", "state"), "xerahs", "History", "History.db")),
+        ("XerahS", os.path.join(documents, "XerahS", "History", "History.db")),
+    ]
+    candidates += [("ShareX", os.path.join(folder, "History.db")) for folder in sharex_personal_folders()]
+    return [(app, path) for app, path in candidates if os.path.isfile(path)]
+
+
+def custom_screenshot_folder(config_path: str) -> str | None:
+    """Read only the custom screenshot folder from an app's ApplicationConfig.json."""
+    try:
+        if os.path.getsize(config_path) > MAX_CONFIG_BYTES:
+            return None
+        with open(config_path, "r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("UseCustomScreenshotsPath") is not True:
+        return None
+    folder = data.get("CustomScreenshotsPath")
+    if isinstance(folder, str) and folder.startswith("/") and "\0" not in folder:
+        return folder
+    return None
+
+
+def screenshot_roots() -> list[str]:
+    home = os.path.realpath(home_dir())
+    candidates = [os.environ.get(name, "").strip() for name in ("OMASNAP_SCREENSHOT_DIR", "OMARCHY_SCREENSHOT_DIR")]
+    candidates.append(os.path.join(xdg_user_dir("XDG_PICTURES_DIR", "Pictures"), "Screenshots"))
+    candidates.append(os.path.join(xdg_base("XDG_DATA_HOME", ".local", "share"), "xerahs", "Screenshots"))
+    configs = [os.path.join(xdg_base("XDG_CONFIG_HOME", ".config"), "xerahs", "ApplicationConfig.json")]
+    for folder in sharex_personal_folders():
+        candidates.append(os.path.join(folder, "Screenshots"))
+        configs.append(os.path.join(folder, "ApplicationConfig.json"))
+    candidates += [custom_screenshot_folder(config) or "" for config in configs]
+
+    roots: list[str] = []
+    for candidate in candidates:
+        if not candidate.startswith("/"):
+            continue
+        real = os.path.realpath(candidate)
+        # A root of "/" or the whole home folder would list unrelated images.
+        if real in ("/", home) or real in roots or not os.path.isdir(real):
+            continue
+        roots.append(real)
+    return roots
+
+
+def is_listable_name(path: str) -> bool:
+    if CONTROL_CHARS.search(path):
+        return False
+    try:
+        path.encode("utf-8")
+    except UnicodeError:
+        return False
+    return os.path.splitext(path)[1].lower() in MIME_TYPES
+
+
+def has_matching_signature(path: str) -> bool:
+    """The shell picks a thumbnail decoder from the bytes, so they must match the extension."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return False
+            head = os.read(descriptor, 12)
+        finally:
+            os.close(descriptor)
+    except OSError:
+        return False
+    extension = os.path.splitext(path)[1].lower()
+    if extension == ".webp":
+        return head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    return head.startswith(SIGNATURES.get(extension, ()))
+
+
+def walk_images(roots: Sequence[str]) -> Iterator[tuple[float, str]]:
+    seen_dirs: set[str] = set()
+    budget = MAX_ENTRIES
+    pending = [(root, 0) for root in roots]
+    while pending:
+        directory, depth = pending.pop()
+        if directory in seen_dirs:
+            continue
+        seen_dirs.add(directory)
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    budget -= 1
+                    if budget < 0:
+                        return
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if depth < MAX_DEPTH:
+                                pending.append((entry.path, depth + 1))
+                        elif entry.is_file(follow_symlinks=False) and is_listable_name(entry.path):
+                            info = entry.stat(follow_symlinks=False)
+                            if info.st_size > 0:
+                                yield info.st_mtime, entry.path
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+
+def history_rows(database: str, paths: Sequence[str]) -> list[tuple[str, str, str]]:
+    """Return (file path, date, url) rows for the given files; empty on any database problem."""
+    marks = ",".join("?" for _ in paths)
+    query = f"SELECT FilePath, DateTime, ShortenedURL, URL FROM History WHERE FilePath IN ({marks}) LIMIT 200"
+    try:
+        connection = sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True, timeout=1.0)
+        try:
+            connection.text_factory = lambda raw: raw.decode("utf-8", "replace")
+            rows = connection.execute(query, list(paths)).fetchall()
+        finally:
+            connection.close()
+    except (sqlite3.Error, ValueError, OSError):
+        return []
+
+    result = []
+    for file_path, date, short_url, url in rows:
+        chosen = ""
+        for value in (short_url, url):
+            if isinstance(value, str) and SAFE_URL.fullmatch(value):
+                chosen = value
+                break
+        result.append((str(file_path), str(date or ""), chosen))
+    return result
+
+
+def list_recent(limit: int = LIMIT) -> list[dict[str, object]]:
+    candidates = sorted(walk_images(screenshot_roots()), reverse=True)
+    # Lazy: file contents are read only until enough real images are found.
+    newest = list(itertools.islice((c for c in candidates if has_matching_signature(c[1])), limit))
+    if not newest:
+        return []
+    paths = [path for _mtime, path in newest]
+    found: dict[str, list[tuple[str, str, str]]] = {path: [] for path in paths}
+    for app, database in history_databases():
+        for file_path, date, url in history_rows(database, paths):
+            if file_path in found:
+                found[file_path].append((date, app, url))
+
+    items = []
+    for mtime, path in newest:
+        rows = sorted(found[path])
+        urls = [url for _date, _app, url in rows if url]
+        items.append({
+            "path": path,
+            "time": int(mtime),
+            # The oldest record names the app that took it; the newest URL is the current one.
+            "app": rows[0][1] if rows else "",
+            "url": urls[-1] if urls else "",
+        })
+    return items
+
+
+def checked_image(path: str) -> str | None:
+    if not path.startswith("/") or not is_listable_name(path):
+        return None
+    if os.path.realpath(path) != path or not os.path.isfile(path):
+        return None
+    if not any(path.startswith(root + os.sep) for root in screenshot_roots()):
+        return None
+    return path if has_matching_signature(path) else None
+
+
+def copy_image(path: str) -> int:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    os.dup2(descriptor, 0)
+    os.execvp("wl-copy", ["wl-copy", "--type", MIME_TYPES[os.path.splitext(path)[1].lower()]])
+
+
+def show_in_folder(path: str) -> int:
+    # as_uri percent-encodes quotes, so the URI cannot break out of the GVariant string.
+    argv = [
+        "gdbus", "call", "--session",
+        "--dest", "org.freedesktop.FileManager1",
+        "--object-path", "/org/freedesktop/FileManager1",
+        "--method", "org.freedesktop.FileManager1.ShowItems",
+        f"['{Path(path).as_uri()}']", "",
+    ]
+    try:
+        if subprocess.run(argv, capture_output=True, timeout=5.0, check=False).returncode == 0:
+            return 0
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    os.execvp("xdg-open", ["xdg-open", os.path.dirname(path)])
+
+
+def main(argv: Sequence[str]) -> int:
+    if list(argv) == ["list"]:
+        sys.stdout.write(json.dumps({"ok": True, "items": list_recent()}) + "\n")
+        return 0
+    if len(argv) == 2 and argv[0] in ("copy-image", "open", "show"):
+        path = checked_image(argv[1])
+        if path is None:
+            sys.stderr.write("recent-screenshots: not an image in a screenshot folder\n")
+            return 1
+        try:
+            if argv[0] == "copy-image":
+                return copy_image(path)
+            if argv[0] == "show":
+                return show_in_folder(path)
+            os.execvp("xdg-open", ["xdg-open", path])
+        except OSError as exc:
+            sys.stderr.write(f"recent-screenshots: {exc}\n")
+            return 1
+    sys.stderr.write("recent-screenshots: usage: recent-screenshots list | copy-image|open|show <path>\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -21,6 +21,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Sequence
 
@@ -119,17 +120,37 @@ def resolve_screenshot_dir() -> str:
     return os.path.join(_read_xdg_pictures_dir(home), "Screenshots")
 
 
-def next_screenshot_path(output_dir: str) -> str:
-    stamp = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())
-    base = f"screenshot-{stamp}"
-    candidate = os.path.join(output_dir, f"{base}.png")
-    if not os.path.exists(candidate):
-        return candidate
-    for index in range(1, 1000):
-        candidate = os.path.join(output_dir, f"{base}-{index}.png")
-        if not os.path.exists(candidate):
-            return candidate
-    return os.path.join(output_dir, f"{base}-{os.getpid()}.png")
+def _copy_exclusive(source: str, target: str) -> bool:
+    """Copy into a new file; False when the name is already taken."""
+    try:
+        destination = open(target, "xb")
+    except FileExistsError:
+        return False
+    try:
+        with destination, open(source, "rb") as staged:
+            shutil.copyfileobj(staged, destination)
+    except BaseException:
+        os.unlink(target)
+        raise
+    return True
+
+
+def publish_screenshot(staged: str, output_dir: str, stamp: str) -> str:
+    """Give a finished capture a screenshot name without ever replacing a file."""
+    for index in range(1000):
+        suffix = f"-{index}" if index else ""
+        target = os.path.join(output_dir, f"screenshot-{stamp}{suffix}.png")
+        try:
+            # Atomic, and fails when the name exists, so two captures cannot share it.
+            os.link(staged, target)
+            return target
+        except FileExistsError:
+            continue
+        except OSError:
+            # Filesystems without hard links.
+            if _copy_exclusive(staged, target):
+                return target
+    raise OSError("no free screenshot name")
 
 
 def omasnap_candidates() -> list[str]:
@@ -229,16 +250,11 @@ def capture_with_omasnap(binary: str, mode: str, filepath: str) -> int:
             pass
 
     if code == HOST_EXIT_CANCELLED or status == "cancelled":
-        if os.path.exists(filepath) and os.path.getsize(filepath) == 0:
-            try:
-                os.unlink(filepath)
-            except OSError:
-                pass
+        if os.path.exists(filepath):
+            os.unlink(filepath)
         return 0
 
     if code == 0 and os.path.isfile(filepath) and os.path.getsize(filepath) > 0:
-        sys.stdout.write(filepath + "\n")
-        sys.stdout.flush()
         return 0
 
     if code == 0 and not os.path.exists(filepath):
@@ -317,8 +333,6 @@ def capture_with_grim(mode: str, filepath: str) -> int:
 
         grim_code, _grim_out, grim_err = _run_cancellable([grim_cmd, "-g", selection, filepath])
         if grim_code == 0 and os.path.isfile(filepath) and os.path.getsize(filepath) > 0:
-            sys.stdout.write(filepath + "\n")
-            sys.stdout.flush()
             return 0
 
         detail = grim_err[:1024].decode("utf-8", errors="replace").strip() or f"grim exited with code {grim_code}"
@@ -347,13 +361,24 @@ def main(argv: Sequence[str]) -> int:
         sys.stderr.write(f"capture-screenshot: could not create {output_dir}: {exc}\n")
         return 1
 
-    filepath = next_screenshot_path(output_dir)
-
-    omasnap_bin = find_host_omasnap()
-    if omasnap_bin:
-        return capture_with_omasnap(omasnap_bin, mode, filepath)
-
-    return capture_with_grim(mode, filepath)
+    stamp = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())
+    try:
+        # A private (0700) folder on the same filesystem; removed on every exit path.
+        with tempfile.TemporaryDirectory(prefix=".omaxerahs-capture-", dir=output_dir) as staging:
+            staged = os.path.join(staging, "capture.png")
+            omasnap_bin = find_host_omasnap()
+            if omasnap_bin:
+                code = capture_with_omasnap(omasnap_bin, mode, staged)
+            else:
+                code = capture_with_grim(mode, staged)
+            # No staged file after success means the selection was cancelled.
+            if code == 0 and os.path.isfile(staged):
+                sys.stdout.write(publish_screenshot(staged, output_dir, stamp) + "\n")
+                sys.stdout.flush()
+            return code
+    except OSError as exc:
+        sys.stderr.write(f"capture-screenshot: could not save to {output_dir}: {exc}\n")
+        return 1
 
 
 if __name__ == "__main__":

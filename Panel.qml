@@ -2,6 +2,7 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "Model.js" as Model
 
 Panel {
   id: root
@@ -22,8 +23,7 @@ Panel {
   readonly property string readinessMessage: uploadService ? String(uploadService.readinessMessage || "") : "OmaXerahs service is not loaded."
   readonly property string lastErrorMessage: uploadService ? String(uploadService.lastErrorMessage || "") : ""
   readonly property bool canRetry: uploadService ? uploadService.canRetry === true : false
-  readonly property string lastHost: uploadService ? String(uploadService.lastHost || "") : ""
-  readonly property string lastFilename: uploadService ? String(uploadService.lastFilename || "") : ""
+  readonly property var recentItems: uploadService && uploadService.recentItems ? uploadService.recentItems : []
   readonly property int countdownRemaining: uploadService ? Number(uploadService.countdownRemaining || 0) : 0
   readonly property bool countingDown: serviceState === "countdown"
   readonly property int delaySeconds: {
@@ -38,11 +38,41 @@ Panel {
   readonly property string delayedButtonLabel: root.countingDown
     ? "Cancel (" + root.countdownRemaining + "s)"
     : (root.delaySeconds > 0 ? "Capture (" + root.delaySeconds + "s)" : "Capture (off)")
-  readonly property string lastLine: {
-    if (lastHost !== "" && lastFilename !== "") return lastHost + " / " + lastFilename
-    if (lastFilename !== "") return lastFilename
-    if (lastHost !== "") return lastHost
-    return "No screenshot uploaded yet."
+  property var menuItem: null
+  property real menuX: 0
+  property real menuY: 0
+  property string notice: ""
+
+  function closeMenu() { root.menuItem = null }
+
+  function openMenu(item, x, y) {
+    root.menuX = x
+    root.menuY = y
+    root.menuItem = item
+  }
+
+  function runRecent(action, item) {
+    root.closeMenu()
+    if (!item || !root.uploadService) return
+    var done = root.uploadService.recentAction(action, item.path)
+    if (action === "open-url" || action === "open-image" || action === "show-folder") {
+      if (done) root.close()
+      return
+    }
+    if (!done) root.notice = action === "upload" ? "Could not upload now: a countdown is running, XerahS is not ready, or the queue is full." : "That screenshot is no longer listed."
+    else if (action === "copy-url") root.notice = "Copied URL"
+    else if (action === "copy-path") root.notice = "Copied file path"
+    else if (action === "copy-image") root.notice = "Copied image"
+    else root.notice = "Uploading"
+    noticeTimer.restart()
+  }
+
+  onRecentItemsChanged: root.closeMenu()
+
+  Timer {
+    id: noticeTimer
+    interval: 2500
+    onTriggered: root.notice = ""
   }
 
   function open() {
@@ -55,6 +85,8 @@ Panel {
   }
 
   function close() {
+    root.closeMenu()
+    root.notice = ""
     setCenterHoverRevealSuppressed(false)
     root.controller.hide()
   }
@@ -144,7 +176,6 @@ Panel {
     owner: root.barIdentity
     bar: root.bar
     open: root.opened
-    centerOnBar: true
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(360))
     contentHeight: panel.fittedContentHeight(column.implicitHeight)
@@ -153,7 +184,10 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       onActivateRequested: root.startCapture()
-      onCloseRequested: root.close()
+      onCloseRequested: {
+        if (root.menuItem) root.closeMenu()
+        else root.close()
+      }
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         if (t === "c" || t === "C") {
@@ -186,7 +220,6 @@ Panel {
             width: parent.width
             title: "OmaXerahs"
             meta: root.serviceState
-            detail: root.lastHost !== "" ? root.lastHost : root.serviceState
             foreground: root.contentForeground
             fontFamily: root.contentFontFamily
             iconComponent: Component {
@@ -222,14 +255,101 @@ Panel {
             font.pixelSize: Style.font.bodySmall
           }
 
-          Text {
+          Column {
             width: parent.width
-            wrapMode: Text.WordWrap
-            textFormat: Text.PlainText
-            text: root.lastLine
-            color: root.contentForeground
-            font.family: root.contentFontFamily
-            font.pixelSize: Style.font.body
+            spacing: Style.space(4)
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.recentItems.length > 0 ? "Recent screenshots (right-click for more)" : "No screenshots found."
+              color: root.dim
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Repeater {
+              model: root.recentItems
+
+              Rectangle {
+                id: shot
+                required property var modelData
+                width: parent ? parent.width : 0
+                height: Style.space(52)
+                radius: Style.cornerRadius
+                color: shotMouse.containsMouse ? Style.hoverFill : "transparent"
+
+                Image {
+                  id: thumb
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(4)
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Style.space(72)
+                  height: Style.space(44)
+                  sourceSize.width: Style.space(144)
+                  fillMode: Image.PreserveAspectFit
+                  asynchronous: true
+                  cache: false
+                  source: Model.fileUrl(shot.modelData.path)
+                }
+
+                Column {
+                  anchors.left: thumb.right
+                  anchors.leftMargin: Style.space(8)
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(4)
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  Text {
+                    width: parent.width
+                    elide: Text.ElideMiddle
+                    textFormat: Text.PlainText
+                    text: shot.modelData.filename
+                    color: root.contentForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.body
+                  }
+
+                  Text {
+                    width: parent.width
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: Model.recentDetail(shot.modelData, shot.modelData.time > 0
+                      ? Qt.formatDateTime(new Date(shot.modelData.time * 1000), "d MMM hh:mm") : "")
+                    color: root.dim
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                }
+
+                MouseArea {
+                  id: shotMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  acceptedButtons: Qt.LeftButton | Qt.RightButton
+                  onClicked: function(mouse) {
+                    if (mouse.button === Qt.RightButton) {
+                      var point = shot.mapToItem(keyCatcher, mouse.x, mouse.y)
+                      root.openMenu(shot.modelData, point.x, point.y)
+                      return
+                    }
+                    root.runRecent(shot.modelData.url ? "copy-url" : "copy-path", shot.modelData)
+                  }
+                }
+              }
+            }
+
+            Text {
+              width: parent.width
+              visible: root.notice !== ""
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              text: root.notice
+              color: root.contentForeground
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
           }
 
           Row {
@@ -313,6 +433,46 @@ Panel {
               color: root.countingDown ? root.contentForeground : root.dim
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.bodySmall
+            }
+          }
+        }
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        visible: root.menuItem !== null
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: root.closeMenu()
+        onWheel: function(wheel) { root.closeMenu() }
+      }
+
+      Rectangle {
+        id: contextMenu
+        visible: root.menuItem !== null
+        width: Style.space(200)
+        height: menuColumn.implicitHeight + Style.space(8)
+        x: Math.max(0, Math.min(root.menuX, keyCatcher.width - width))
+        y: Math.max(0, Math.min(root.menuY, keyCatcher.height - height))
+        radius: Style.cornerRadius
+        color: Commons.Color.popups.background
+        border.color: Commons.Color.popups.border
+        border.width: 1
+
+        Column {
+          id: menuColumn
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(4)
+
+          Repeater {
+            model: Model.recentMenu(root.menuItem)
+
+            PopupMenuRow {
+              required property var modelData
+              text: modelData.label
+              onTriggered: root.runRecent(modelData.id, root.menuItem)
             }
           }
         }

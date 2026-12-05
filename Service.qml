@@ -42,6 +42,11 @@ Item {
   readonly property string lastErrorMessage: (!lastOk && lastErrorCode) ? Model.errorMessage(lastErrorCode) : ""
   readonly property bool canRetry: !lastOk && lastLocalPath !== ""
 
+  property var recentItems: []
+  property var chosenPaths: ({})
+  property bool recentPending: false
+  property string recentOutput: ""
+
   property string probeKind: ""
   property string pathAction: ""
   property string pathSubject: ""
@@ -74,6 +79,71 @@ Item {
     var raw = String(Qt.resolvedUrl("capture-screenshot"))
     if (raw.indexOf("file://") === 0) return decodeURIComponent(raw.substring(7))
     return raw
+  }
+
+  readonly property string recentHelper: {
+    var raw = String(Qt.resolvedUrl("recent-screenshots"))
+    if (raw.indexOf("file://") === 0) return decodeURIComponent(raw.substring(7))
+    return raw
+  }
+
+  function refreshRecent() {
+    if (root.tearingDown) return
+    if (recentProc.running) {
+      root.recentPending = true
+      return
+    }
+    recentProc.command = root.boundedCommand(root.pathTimeoutSec, [root.recentHelper, "list"])
+    recentProc.running = true
+  }
+
+  function onRecentExited(exitCode, stdout) {
+    if (root.tearingDown) return
+    if (Number(exitCode) === 0) {
+      var parsed = Model.parseRecent(stdout)
+      if (parsed.ok) root.recentItems = parsed.items
+    }
+    if (root.recentPending) {
+      root.recentPending = false
+      root.refreshRecent()
+    }
+  }
+
+  // Only paths and URLs from the current recent list are acted on. wl-copy and
+  // xdg-open are detached: they outlive the click and print nothing we read.
+  function recentAction(action, path) {
+    if (root.tearingDown) return false
+    var item = Model.findRecent(root.recentItems, path)
+    if (!item) return false
+    if (action === "copy-url" && item.url) Quickshell.execDetached(["wl-copy", "--", item.url])
+    else if (action === "copy-path") Quickshell.execDetached(["wl-copy", "--", item.path])
+    else if (action === "copy-image") Quickshell.execDetached([root.recentHelper, "copy-image", item.path])
+    else if (action === "open-url" && item.url) Quickshell.execDetached(["xdg-open", item.url])
+    else if (action === "open-image") Quickshell.execDetached([root.recentHelper, "open", item.path])
+    else if (action === "show-folder") Quickshell.execDetached([root.recentHelper, "show", item.path])
+    else if (action === "upload") return root.uploadRecent(item.path)
+    else return false
+    return true
+  }
+
+  function uploadRecent(path) {
+    // An upload would overwrite the countdown state and silently drop the capture.
+    if (root.tearingDown || root.state === "countdown") return false
+    if (root.readiness !== "ready") {
+      root.startReadiness()
+      return false
+    }
+    root.chosenPaths = Model.claimPath(root.chosenPaths, path)
+    var decision = Model.canEnqueue(root.uploadQueue, root.inFlightPath, path, root.chosenPaths)
+    if (!decision.ok) {
+      if (decision.error && decision.error.code === "queue_full") root.notifyQueueFull()
+      return !!(decision.error && decision.error.code === "duplicate")
+    }
+    root.uploadQueue = Model.enqueue(root.uploadQueue, decision.path, 0)
+    root.queueFullNotified = false
+    if (root.state !== "capturing") root.state = "queued"
+    root.pumpWorker()
+    return true
   }
 
   function boundedCommand(timeoutSec, argv) {
@@ -218,7 +288,7 @@ Item {
     if (root.tearingDown) return Model.errorJson("cancelled", "service is shutting down")
     if (!root.canRetry) return Model.errorJson("nothing_to_retry", "No failed local screenshot to retry")
 
-    var decision = Model.canEnqueue(root.uploadQueue, root.inFlightPath, root.lastLocalPath)
+    var decision = Model.canEnqueue(root.uploadQueue, root.inFlightPath, root.lastLocalPath, root.chosenPaths)
     if (!decision.ok && decision.error && decision.error.code === "duplicate") {
       root.pumpWorker()
       return Model.acceptedJson(root.state === "capturing" ? "capturing" : (uploadProc.running ? "uploading" : "queued"))
@@ -236,6 +306,7 @@ Item {
   }
 
   function onPanelOpened() {
+    root.refreshRecent()
     if (root.state === "not_ready" || root.readiness !== "ready") root.startReadiness()
   }
 
@@ -308,6 +379,8 @@ Item {
     root.lastFilename = row.filename
     root.lastAt = row.at
     root.lastErrorCode = row.errorCode
+    // Keeps Retry working after a restart for a file picked from the recent list.
+    if (!row.ok && row.localPath) root.chosenPaths = Model.claimPath(root.chosenPaths, row.localPath)
   }
 
   function sendNotification(urgency, glyph, headline, body, imagePath, urlForClick) {
@@ -425,7 +498,9 @@ Item {
       return
     }
 
-    var check = Model.validateScreenshotPath(canonical)
+    var check = root.pathAction === "accept"
+      ? Model.validateScreenshotPath(canonical)
+      : Model.validateUploadPath(canonical, root.chosenPaths)
     if (!check.ok) {
       if (root.pathAction === "accept") root.failCapture("invalid_path", check.error ? check.error.message : "canonical path was rejected")
       else root.failUpload("invalid_path", "canonical path was rejected", root.pathSubject)
@@ -476,6 +551,7 @@ Item {
       root.restoreStateAfterCapture()
       root.pumpWorker()
       root.flushPendingPathCheck()
+      root.refreshRecent()
       return
     }
 
@@ -573,6 +649,7 @@ Item {
       at: new Date().toISOString(),
       errorCode: null
     })
+    root.refreshRecent()
     if (root.copyUrlToClipboard) Quickshell.execDetached(["wl-copy", url])
     if (root.notifyOnComplete) {
       root.sendNotification("normal", "󰆣", "Screenshot uploaded", host + " / " + filename, path, url)
@@ -700,6 +777,7 @@ Item {
     root.stopProcess(pathProc)
     root.stopProcess(statProc)
     root.stopProcess(mkdirProc)
+    root.stopProcess(recentProc)
   }
 
   Timer {
@@ -745,7 +823,7 @@ Item {
     property int retryAttempts: 0
     onTriggered: {
       if (root.tearingDown || retryPath === "") return
-      var decision = Model.canEnqueue(root.uploadQueue, root.inFlightPath, retryPath)
+      var decision = Model.canEnqueue(root.uploadQueue, root.inFlightPath, retryPath, root.chosenPaths)
       if (decision.ok) root.uploadQueue = Model.enqueue(root.uploadQueue, retryPath, retryAttempts)
       root.pumpWorker()
     }
@@ -771,6 +849,22 @@ Item {
     id: mkdirProc
     running: false
     onExited: lastFile.reload()
+  }
+
+  Process {
+    id: recentProc
+    running: false
+    stdout: StdioCollector {
+      id: recentStdout
+      waitForEnd: true
+      onStreamFinished: root.recentOutput = text
+    }
+    onExited: function(exitCode) {
+      Qt.callLater(function() {
+        root.onRecentExited(exitCode, root.recentOutput || recentStdout.text)
+        root.recentOutput = ""
+      })
+    }
   }
 
   Process {
